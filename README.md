@@ -23,4 +23,113 @@ Each CSV shares the schema `image_id, dataset_source, raw_species_name, accepted
 - `check_ood_novelty.py` — flags each OOD image as `species` / `genus` / `family` novel or `known` relative to `Final_public.csv`, producing `Final_ood_novelty.csv`
 - `dataset_summary_table.py` — builds the final `dataset_summary.csv` report across public, ID-test, and OOD (genus-novel / family-novel / total) domains
 
+## M0
 
+Frozen-backbone baseline. Four ImageNet/web-pretrained backbones are used purely as fixed feature extractors (no fine-tuning), with three head variations trained on top to compare against the taxonomy-aware contrastive head in M1.
+
+Backbones: `resnet152` (2048-dim), `vit` (ViT-B/16, 768-dim), `clip` (CLIP ViT vision encoder, 512/768-dim), `dinov2` (768-dim).
+
+### Backbone setup
+
+- `save_resnet152.py` / `save_vit.py` / `save_clip.py` / `save_dinov2.py` — build and checkpoint each frozen, ImageNet/web-pretrained backbone with its classification head replaced by `Identity()`, so it outputs a raw embedding instead of class logits
+- `extract_resnet152_embeddings_folder.py` / `extract_vit_embeddings_folder.py` / `extract_clip_embeddings_folder.py` / `extract_dinov2_embeddings_folder.py` — run a saved backbone over an image folder tree and write out `embedding_final/{model}_mollusc_{split}_embeddings.pt` + an image-index CSV, for the public/test/OOD splits
+
+### Head variations (control baselines vs. M1)
+
+All three variations share the same input embeddings (`embedding_final/{model}_mollusc_{public,test,ood}_embeddings.pt`) and, where applicable, the identical projector architecture used by M1's taxonomy-aware head — so the only real difference is the loss/reduction, keeping comparisons fair.
+
+- **PCA-256** (`create_pca_baseline.py`) — dimensionality-reduction baseline; fits one PCA(256) model per backbone on public embeddings only (no leakage) and applies it to public/test/OOD, saving models to `saved_models/pca/`
+- **Flat head** (`train_flat_head.py`) — trains a 256-dim projection head (`LayerNorm → Linear → GELU → Dropout → Linear → L2-norm`) per backbone with a single flat cross-entropy classifier, no hierarchy-specific mechanism
+- **Multi-rank** (`create_multirank_baseline.py`) — trains the same projector architecture but with three independent cross-entropy classifiers (species / genus / family) combined as `λ_s·CE_species + λ_g·CE_genus + λ_f·CE_family` (λ = 1.00 / 0.50 / 0.25), still with no hierarchical contrastive mechanism, across all four backbones in one run
+
+### Typical pipeline
+
+1. `save_{backbone}.py` → checkpoint a frozen pretrained backbone
+2. `extract_{backbone}_embeddings_folder.py` → embed the public/test/OOD image folders
+3. `create_pca_baseline.py`, `train_flat_head.py`, `create_multirank_baseline.py` → the three M0 head variations
+4. Feed the resulting `{model}_mollusc_{split}_*embeddings.pt` files into the shared [Evaluation](#evaluation-m0--m1) section below
+
+## M1
+
+Our proposed taxonomy-aware embedding method. Like the M0 head variations, M1 trains a small projection head on top of **frozen** backbone embeddings (no backbone fine-tuning) — but instead of flat or multi-rank cross-entropy, it uses a hierarchical supervised-contrastive objective that directly shapes the metric space around the species → genus → family taxonomy.
+
+- `train_resnet151_tax_head.py` / `train_vit_tax_head.py` / `train_clip_tax_head.py` / `train_dinov2_tax_head.py` — one training script per backbone, each taking a `--train_pt` embeddings file (produced by M0's `extract_{backbone}_embeddings_folder.py`) and a `--metadata_csv` (`Input_processing/Final_public.csv`), with an optional `--apply_pt` to transform held-out test/OOD embedding files through the trained head
+
+### Head architecture
+
+Identical projector to the M0 flat/multi-rank heads, for a fair comparison:
+
+```
+LayerNorm(input_dim) → Linear(input_dim, 1024) → GELU → Dropout(0.1) → Linear(1024, 256) → L2-norm
+```
+
+### Hierarchical contrastive loss
+
+A batch sampler builds each batch from a controlled number of families / genera-per-family / species-per-genus / samples-per-species so that positives exist at every taxonomic level. A masked supervised-contrastive loss is then applied at three levels with disjoint positive/denominator masks, so a level never treats a finer-grained match as a negative:
+
+- **species loss** — positives = same species (everyone else in the denominator)
+- **genus loss** — positives = same genus, different species; same-species pairs excluded from the denominator
+- **family loss** — positives = same family, different genus; same-genus pairs excluded from the denominator
+
+```
+L = λ_species·L_species + λ_genus·L_genus + λ_family·L_family
+λ = 1.00 / 0.50 / 0.25   (--species_weight / --genus_weight / --family_weight)
+τ = 0.07 / 0.10 / 0.15   (--species_temperature / --genus_temperature / --family_temperature)
+```
+
+This produces a smoothly nested embedding space — same-species closest, same-genus close, same-family somewhat close, different families farthest apart — the property M0's flat/multi-rank baselines aren't optimized to produce.
+
+### Output
+
+Per backbone, written to `--output_dir`:
+- `taxonomy_head_best.pt` — best checkpoint of the trained projection head
+- `<input_stem>_taxonomy.pt` — public/train embeddings passed through the trained head
+- transformed versions of any `--apply_pt` test/OOD embedding files, ready for evaluation
+
+### Typical pipeline
+
+1. Use M0's `extract_{backbone}_embeddings_folder.py` outputs as `--train_pt` (public) and `--apply_pt` (test, OOD)
+2. `train_{backbone}_tax_head.py` → trains the taxonomy-aware head and transforms all splits
+3. Feed the resulting `*_taxonomy.pt` files into the shared [Evaluation](#evaluation-m0--m1) section below
+
+## Evaluation (M0 & M1)
+
+The same evaluation scripts (in `M0/`) are used for every embedding variant — raw frozen backbones, the PCA/flat/multi-rank M0 baselines, and M1's taxonomy-aware embeddings — since they all end up as the same `{model}_mollusc_{split}_*embeddings.pt` format. Point a script's model/path config at the embedding files you want to compare and it works the same way regardless of whether M0 or M1 produced them.
+
+- `evaluate_embeddings.py` — silhouette score, k-NN accuracy, Recall@K, mAP (test); cluster cohesion, distance-to-test, nearest-neighbour species, novelty score (OOD); its model config already includes both M0-baseline and M1 taxonomy-transformed embeddings
+- `evaluate_classification.py` — k-NN accuracy, linear probe, silhouette, retrieval (R@1/5/10, mAP), intra/inter-class distance ratio on the test set; OOD detection AUROC, nearest test species, novelty score, internal cohesion on the OOD set
+- `evaluate_ood_classification.py` — OOD-focused version of the above, using the test set as the labelled gallery and OOD as the query set, at species/genus/family level
+- `evaluate_test_per_class.py` / `evaluate_ood_per_class.py` — per-species/genus/family breakdowns (LOO k-NN accuracy, silhouette, intra/inter distance, novelty) instead of a single aggregate number, with per-model and all-models-combined CSV outputs
+- `hierarchy_consistency_analysis.py` — computes class-balanced taxonomic hierarchy consistency (H_SG, H_GF, H_FO, H) from embeddings with bootstrap confidence intervals, plus auditable CSV tables and figures; the key metric for checking whether M1's embedding space is actually more taxonomy-consistent than M0's
+
+## Evaluation/ (error analysis & figures)
+
+A second, deeper analysis pass on top of a chosen embedding set (the scripts here default to DINOv2's taxonomy-aware, i.e. M1, test embeddings, but the same CSV/plot logic applies to any backbone's `*_taxonomy_embeddings.csv`). Where the `M0/evaluate_*.py` scripts above produce aggregate/per-class metrics, these scripts explain *why* a taxon is hard — which other taxa it's confused with — and turn results into paper-ready figures.
+
+### 1. Merge + silhouette (foundation for everything else)
+
+- `merged_ground_truth_silhoutte.py` — merges an embeddings CSV with `Final_test.csv` ground truth (species/genus/family), computes per-image and per-taxon Euclidean silhouette scores separately within each `dataset_source` (test vs. OOD, so they aren't mixed). Outputs: `merged_silhouette_per_image.csv`, `silhouette_summary_by_taxon.csv`, `label_merge_audit.csv`
+
+### 2. Nearest-taxon / confusability analysis
+
+- `silhoutte_score.py` — recomputes silhouette by hand (unlike `sklearn.silhouette_samples`, it keeps track of *which* taxon each image is closest to), producing per-taxon mean/within-distance, nearest competing taxon, separation ratio, and a plain-language quality band. Outputs: `taxon_cluster_quality.csv`, `taxon_nearest_top3.csv`, `per_image_nearest_taxon.csv`, `distance_matrix_<rank>_<domain>.csv`
+- `nearest_competing_taxa.py` — for just the top/bottom-10 highest- and lowest-separation taxa (from `silhouette_summary_by_taxon.csv`) per rank, finds each one's single nearest competing taxon. Output: `nearest_competing_taxa.csv`
+- `nearest_taxa_all.py` — same nearest-competing-taxon computation but for every taxon at every rank, not just the top/bottom 10. Output: `nearest_taxa_all.csv`
+
+### 3. Confusion matrices
+
+- `embeding_conf_matrix.py` — builds embedding-retrieval confusion matrices via leave-one-image-out 1-NN (query vs. gallery of all other test images; predicted label = nearest neighbour's ground truth) at species/genus/family level. Outputs: `embedding_1nn_predictions.csv`, `embedding_1nn_metrics.csv`, count + row-normalized confusion matrices, per-taxon recall and principal-confusion tables
+- `plot_reference_style_confusion_matrices.py` — renders the `embeding_conf_matrix.py` output matrices (`confusion_matrix_<rank>_counts.csv` / `..._row_normalized.csv`) as publication-style heatmaps, one per taxonomic rank
+
+### 4. t-SNE and summary figures
+
+- `plot_highest_lowest_id_species_tsne.py` / `plot_highest_lowest_id_genus_tsne.py` / `plot_highest_lowest_id_family_tsne.py` — pick the highest- and lowest-silhouette taxa per rank (≥10 images each) and plot them on one shared global t-SNE projection of the ID-test embeddings, for qualitative inspection of well- vs. poorly-separated clusters
+- `fig4_plot_hierarchy_distance_summaries.py` — reads `*_hierarchy_distance_summary.csv` files (one per representation/backbone, produced by `M0/hierarchy_consistency_analysis.py`) and plots per-backbone and combined taxonomy-aware distance-ordering figures, plus an all-model median/IQR comparison
+- `figure3_complete_id_ood.py` — builds the paper's Figure 3 (ID-test and within-OOD retrieval across representations) from a `fig3.xlsx` results table, saving PNG/PDF panels plus an editable-panels zip
+
+### Typical pipeline
+
+1. `merged_ground_truth_silhoutte.py` → merge embeddings with ground truth, compute silhouette
+2. `silhoutte_score.py`, `nearest_competing_taxa.py` / `nearest_taxa_all.py` → confusability analysis
+3. `embeding_conf_matrix.py` → `plot_reference_style_confusion_matrices.py` → confusion-matrix figures
+4. `plot_highest_lowest_id_{species,genus,family}_tsne.py`, `fig4_plot_hierarchy_distance_summaries.py`, `figure3_complete_id_ood.py` → final figures
