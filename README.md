@@ -121,15 +121,13 @@ A second, deeper analysis pass on top of a chosen embedding set (the scripts her
 - `embeding_conf_matrix.py` — builds embedding-retrieval confusion matrices via leave-one-image-out 1-NN (query vs. gallery of all other test images; predicted label = nearest neighbour's ground truth) at species/genus/family level. Outputs: `embedding_1nn_predictions.csv`, `embedding_1nn_metrics.csv`, count + row-normalized confusion matrices, per-taxon recall and principal-confusion tables
 - `plot_reference_style_confusion_matrices.py` — renders the `embeding_conf_matrix.py` output matrices (`confusion_matrix_<rank>_counts.csv` / `..._row_normalized.csv`) as publication-style heatmaps, one per taxonomic rank
 
-### 4. t-SNE and summary figures
+## License
 
-- `plot_highest_lowest_id_species_tsne.py` / `plot_highest_lowest_id_genus_tsne.py` / `plot_highest_lowest_id_family_tsne.py` — pick the highest- and lowest-silhouette taxa per rank (≥10 images each) and plot them on one shared global t-SNE projection of the ID-test embeddings, for qualitative inspection of well- vs. poorly-separated clusters
-- `fig4_plot_hierarchy_distance_summaries.py` — reads `*_hierarchy_distance_summary.csv` files (one per representation/backbone, produced by `M0/hierarchy_consistency_analysis.py`) and plots per-backbone and combined taxonomy-aware distance-ordering figures, plus an all-model median/IQR comparison
-- `figure3_complete_id_ood.py` — builds the paper's Figure 3 (ID-test and within-OOD retrieval across representations) from a `fig3.xlsx` results table, saving PNG/PDF panels plus an editable-panels zip
+Code in this repository is released under the [MIT License](LICENSE).
 
-### Typical pipeline
+Third-party components used by the pipeline carry their own licenses/terms, independent of the above:
 
-1. `merged_ground_truth_silhoutte.py` → merge embeddings with ground truth, compute silhouette
-2. `silhoutte_score.py`, `nearest_competing_taxa.py` / `nearest_taxa_all.py` → confusability analysis
-3. `embeding_conf_matrix.py` → `plot_reference_style_confusion_matrices.py` → confusion-matrix figures
-4. `plot_highest_lowest_id_{species,genus,family}_tsne.py`, `fig4_plot_hierarchy_distance_summaries.py`, `figure3_complete_id_ood.py` → final figures
+- **Pretrained backbones** — ResNet-152 and ViT-B/16 (`torchvision`, BSD-3-Clause), CLIP vision models (`openai/clip-vit-*` on HuggingFace, MIT), DINOv2 (`facebook/dinov2-*` on HuggingFace, Apache 2.0). Model weights are used frozen/unmodified for feature extraction; check each model card before redistributing weights.
+- **WoRMS** (`connect_worms.py`) — taxonomic data is queried live from the [World Register of Marine Species](https://www.marinespecies.org/) REST API and is subject to WoRMS' own data use and attribution terms.
+- **Mollusc image dataset** (`Input_processing/*.csv`, underlying images) — not covered by the MIT license above; confirm the applicable dataset license/permissions before external release.
+
