@@ -23,10 +23,4 @@ Each CSV shares the schema `image_id, dataset_source, raw_species_name, accepted
 - `check_ood_novelty.py` — flags each OOD image as `species` / `genus` / `family` novel or `known` relative to `Final_public.csv`, producing `Final_ood_novelty.csv`
 - `dataset_summary_table.py` — builds the final `dataset_summary.csv` report across public, ID-test, and OOD (genus-novel / family-novel / total) domains
 
-### Typical pipeline
 
-1. `create_csv_public.py` → raw metadata CSV from an image folder tree
-2. `connect_worms.py` → reconcile species names against WoRMS, fill in taxonomy
-3. `check_species_overlap_test*.py` → sanity-check overlap between splits
-4. `check_ood_novelty.py` → annotate OOD novelty levels
-5. `dataset_summary_table.py` → generate the final summary table
