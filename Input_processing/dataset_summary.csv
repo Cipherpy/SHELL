@@ -1,0 +1,6 @@
+Evaluation domain,Images,Species,Genera,Families,"Images per species, median [IQR]",Relationship to public reference
+Public reference,59244,7894,2290,383,4 [2–8],Training/reference distribution
+ID-test,4755,79,54,37,37 [20.5–74],Genus and family represented after accepted-name reconciliation
+Genus-OOD / family-known,680,7,5,4,28 [20.5–84.5],"Novel genus, represented family"
+Family-OOD,363,7,6,6,45 [29.5–51.5],Novel family
+Total OOD,1043,14,11,10,40 [24.8–60.8],Either genus or family absent
